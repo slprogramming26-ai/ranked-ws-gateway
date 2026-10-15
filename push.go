@@ -23,12 +23,13 @@ type pushEnvelope struct {
 	Payload         json.RawMessage `json:"payload"`
 }
 
-// subscribePush lauscht auf ws:push, bis ctx endet.
+// subscribePush lauscht auf ws:push (Fanout) und ws:kick (Rauswurf,
+// siehe kick.go), bis ctx endet. Ein Abo für beide: eine Redis-Verbindung.
 func (g *Gateway) subscribePush(ctx context.Context) {
-	sub := g.rdb.Subscribe(ctx, pushChannel)
+	sub := g.rdb.Subscribe(ctx, pushChannel, kickChannel)
 	defer sub.Close()
 
-	slog.Info("abonniert", "kanal", pushChannel)
+	slog.Info("abonniert", "kanaele", []string{pushChannel, kickChannel})
 
 	ch := sub.Channel()
 	for {
@@ -42,7 +43,13 @@ func (g *Gateway) subscribePush(ctx context.Context) {
 				slog.Error("redis-abo beendet")
 				return
 			}
-			g.fanout(ctx, []byte(redisMsg.Payload))
+			switch redisMsg.Channel {
+			case pushChannel:
+				g.fanout(ctx, []byte(redisMsg.Payload))
+			case kickChannel:
+				g.kick([]byte(redisMsg.Payload))
+			}
+
 		}
 	}
 }

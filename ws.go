@@ -41,7 +41,19 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ein Context, der genau so lange lebt wie diese Verbindung.
+	// Riegel: Ein Gesperrter kommt mit seinem noch gültigen Token nicht wieder
+	// rein. Fail-open: Ist Redis gestört, lassen wir ihn durch, denn ein
+	// Redis-Ausfall soll nicht alle Nutzer aussperren. Die REST-API bleibt
+	// für ihn trotzdem zu (oauth2.py prüft gegen die DB).
+	banned, err := g.isBanned(r.Context(), userID)
+	if err != nil {
+		slog.Error("bann-prüfung fehlgeschlagen, lasse durch", "user", userID, "err", err)
+	} else if banned {
+		slog.Info("verbindung abgelehnt: gesperrt", "user", userID)
+		conn.Close(statusAccountSuspended, "account suspended")
+		return
+	}
+
 	// Ein Context, der genau so lange lebt wie diese Verbindung.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
