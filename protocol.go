@@ -57,10 +57,17 @@ func parseClientMessage(data []byte) (*ClientMessage, error) {
 
 // ErrorMessage ist die Antwort aus PROTOCOL.md § 4.3, wenn Go selbst ablehnt.
 type ErrorMessage struct {
-	Kind   string `json:"kind"`
-	Detail string `json:"detail"`
+	Kind        string `json:"kind"`
+	Detail      string `json:"detail"`
+	Retryable   bool   `json:"retryable"`
+	ClientMsgID string `json:"client_msg_id,omitempty"`
 }
 
-func newErrorMessage(detail string) ErrorMessage {
-	return ErrorMessage{Kind: "error", Detail: detail}
+func newErrorMessage(detail string, clientMsgID string, retryable bool) ErrorMessage {
+	return ErrorMessage{
+		Kind:        "error",
+		Detail:      detail,
+		Retryable:   retryable,
+		ClientMsgID: clientMsgID,
+	}
 }

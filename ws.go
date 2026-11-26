@@ -104,6 +104,20 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Erst auspacken, aber noch NICHT antworten: so kennen wir die
+		// client_msg_id schon, falls gleich das Ratelimit zuschlägt.
+		// Auspacken kostet kein Netzwerk, darf also vor dem Limiter stehen.
+		msg, parseErr := parseClientMessage(data)
+
+		// Sendungsnummer, soweit bekannt. Bei kaputter Nachricht ist msg nil,
+		// dann bleibt sie "" und fehlt dank omitempty in der Antwort.
+		clientMsgID := ""
+		if msg != nil {
+			clientMsgID = msg.ClientMsgID
+		}
+
+		// Der Limiter gilt für ALLE Nachrichten, auch kaputte –
+		// sonst könnte jemand ungebremst Müll schicken.
 		waitCtx, waitCancel := context.WithTimeout(ctx, maxWait)
 		err = lim.Wait(waitCtx)
 		waitCancel()
@@ -112,16 +126,16 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 				return // Verbindung weg, nicht das Limit
 			}
 			slog.Warn("ratelimit", "user", userID)
-			if werr := wsjson.Write(ctx, conn, newErrorMessage("rate limit exceeded")); werr != nil {
+			if werr := wsjson.Write(ctx, conn, newErrorMessage("rate limit exceeded", clientMsgID, true)); werr != nil {
 				return
 			}
 			continue
 		}
 
-		msg, err := parseClientMessage(data)
-		if err != nil {
-			slog.Warn("formfehler", "user", userID, "err", err)
-			if werr := wsjson.Write(ctx, conn, newErrorMessage(err.Error())); werr != nil {
+		// Kaputte Nachricht: nochmal schicken hilft nicht, sie bleibt kaputt.
+		if parseErr != nil {
+			slog.Warn("formfehler", "user", userID, "err", parseErr)
+			if werr := wsjson.Write(ctx, conn, newErrorMessage(parseErr.Error(), "", false)); werr != nil {
 				slog.Warn("antwort fehlgeschlagen", "user", userID, "err", werr)
 				return
 			}
@@ -132,8 +146,9 @@ func (g *Gateway) handleWS(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// Störung, kein Protokoll-Inhalt (§ 5.1). Details bleiben im Log,
 			// der Client bekommt trotzdem eine Antwort (§ 4.4: nie keine).
+			// Vorübergehend -> retryable: gleiche Nachricht später nochmal.
 			slog.Error("strecke b fehlgeschlagen", "user", userID, "kind", msg.Kind, "err", err)
-			if werr := wsjson.Write(ctx, conn, newErrorMessage("backend unavailable")); werr != nil {
+			if werr := wsjson.Write(ctx, conn, newErrorMessage("backend unavailable", msg.ClientMsgID, true)); werr != nil {
 				slog.Warn("antwort fehlgeschlagen", "user", userID, "err", werr)
 				return
 			}
